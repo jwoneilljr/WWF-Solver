@@ -173307,25 +173307,35 @@ function defFromWikt(j){
 async function getJson(url){
   const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),7000);
   try{const r=await fetch(url,{signal:ctl.signal});clearTimeout(to);
-    if(r.status===404)return {none:true};
-    if(!r.ok)return {err:true};
+    if(r.status===404)return {none:true,why:'404'};
+    if(!r.ok)return {err:true,why:'HTTP '+r.status};
     return {j:await r.json()};
-  }catch(e){clearTimeout(to);return {err:true};}
+  }catch(e){clearTimeout(to);return {err:true,why:(e&&e.name==='AbortError')?'timeout':'blocked or offline'};}
+}
+function defFromDatamuse(j,w){
+  const POS={n:'noun',v:'verb',adj:'adj',adv:'adv'};
+  for(const it of j||[]){
+    if(!it||String(it.word).toLowerCase()!==w.toLowerCase())continue;
+    for(const d of it.defs||[]){const [pos,txt]=String(d).split('\t');const t=clip(txt);if(t&&POS[pos])return POS[pos]+': '+t;}
+  }
+  return '';
 }
 async function showDef(w){
   const put=t=>{const el=$('def');if(el&&preview&&preview.word===w)el.textContent=t;};
   if(defCache[w])return put(defCache[w]);
   const lw=encodeURIComponent(w.toLowerCase());
-  let sure404=0,failed=0,t='';
-  const r1=await getJson('https://api.dictionaryapi.dev/v2/entries/en/'+lw);
-  if(r1.j)t=defFromDictApi(r1.j);else if(r1.none)sure404++;else failed++;
-  if(!t){
-    const r2=await getJson('https://en.wiktionary.org/api/rest_v1/page/definition/'+lw);
-    if(r2.j)t=defFromWikt(r2.j);else if(r2.none)sure404++;else failed++;
+  const srcs=[
+    ['A','https://api.datamuse.com/words?sp='+lw+'&md=d&max=3',j=>defFromDatamuse(j,w)],
+    ['B','https://api.dictionaryapi.dev/v2/entries/en/'+lw,defFromDictApi],
+    ['C','https://en.wiktionary.org/api/rest_v1/page/definition/'+lw,defFromWikt]];
+  let t='',failed=0;const why=[];
+  for(const [id,url,fn] of srcs){
+    const r=await getJson(url);
+    if(r.j){try{t=fn(r.j)||'';}catch(e){t='';}if(t)break;why.push(id+': no entry');}
+    else{why.push(id+': '+r.why);if(r.err)failed++;}
   }
   if(t){defCache[w]=t;try{localStorage.setItem('wwf2def',JSON.stringify(defCache));}catch(e){}return put(t);}
-  // only say "none found" when the services answered; a failed request is not remembered
-  put(failed?'Meaning unavailable right now (needs internet). Try again.':'No short meaning found for this word.');
+  put((failed===srcs.length?'Meaning unavailable (needs internet). ':'No short meaning found. ')+'['+why.join(' · ')+']');
 }
 function find(note){
   if(!trie){msg('Dictionary still loading…');return;}
