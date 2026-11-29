@@ -173057,46 +173057,99 @@ function gapScore(d,W,H,ox,oy,p){
   }
   return score;
 }
-function calibrate(d,W,H,s){
-  // 1) find the board anywhere on screen by matching the fixed pattern of coloured bonus squares
-  const p=P*s;let best=-1,hits=[];
-  const rangeY=Math.round(520*s);
-  for(let dy=-rangeY;dy<=rangeY;dy+=3)for(let dx=-24;dx<=24;dx+=3){
-    const sc=premScore(d,W,H,X0*s+dx,Y0*s+dy,p);
-    if(sc>best){best=sc;hits=[[dx,dy]];}else if(sc===best)hits.push([dx,dy]);
+function kindMask(d,W,H){
+  const m=new Uint8Array(W*H);
+  for(let i=0,j=0;j<W*H;i+=4,j++){
+    const r=d[i],g=d[i+1],b=d[i+2];
+    m[j]=b>r+60&&b>150?1:(g>r&&g>150&&b<150&&g>b+50?2:(r>205&&g<128&&b<112&&r-g>85?3:0));
   }
-  let cx=hits.reduce((a,h)=>a+h[0],0)/hits.length,cy=hits.reduce((a,h)=>a+h[1],0)/hits.length;
-  // 2) refine to the pixel using the white grid lines
-  let b2=-1,h2=[];
-  for(let dy=Math.round(cy)-8;dy<=Math.round(cy)+8;dy++)for(let dx=Math.round(cx)-8;dx<=Math.round(cx)+8;dx++){
-    const sc=gapScore(d,W,H,X0*s+dx,Y0*s+dy,p);
-    if(sc>b2){b2=sc;h2=[[dx,dy]];}else if(sc===b2)h2.push([dx,dy]);
-  }
-  const bx=h2.reduce((a,h)=>a+h[0],0)/h2.length,by=h2.reduce((a,h)=>a+h[1],0)/h2.length;
-  return {dx:bx,dy:by,score:best,gap:b2};
+  return m;
 }
-// extract the letter glyph from a square window; returns feature or null
-function findRackY(d,W,H,s,fromY){
-  // the rack sits below the board: find the row where 7 tile slots look like tiles
-  let best=-1,hits=[];
-  for(let cy=Math.round(fromY);cy<H-Math.round(60*s);cy+=3){
-    let sc=0;
-    for(let i=0;i<7;i++)sc+=orangeFrac(d,W,H,(RACK_X0+RACK_P*i)*s,cy,RACK_P*s*.3,true);
-    if(sc>best+1e-9){best=sc;hits=[cy];}else if(Math.abs(sc-best)<1e-9)hits.push(cy);
+function findBlobs(m,W,H){
+  const seen=new Uint8Array(W*H),out=[],stack=[];
+  for(let s0=0;s0<W*H;s0++){
+    const k=m[s0];if(!k||seen[s0])continue;
+    let x0=W,y0=H,x1=0,y1=0,cnt=0;stack.length=0;stack.push(s0);seen[s0]=1;
+    while(stack.length){const q=stack.pop();cnt++;const qx=q%W,qy=(q/W)|0;
+      if(qx<x0)x0=qx;if(qx>x1)x1=qx;if(qy<y0)y0=qy;if(qy>y1)y1=qy;
+      if(qx>0&&m[q-1]===k&&!seen[q-1]){seen[q-1]=1;stack.push(q-1);}
+      if(qx<W-1&&m[q+1]===k&&!seen[q+1]){seen[q+1]=1;stack.push(q+1);}
+      if(qy>0&&m[q-W]===k&&!seen[q-W]){seen[q-W]=1;stack.push(q-W);}
+      if(qy<H-1&&m[q+W]===k&&!seen[q+W]){seen[q+W]=1;stack.push(q+W);}}
+    const w=x1-x0+1,h=y1-y0+1;
+    if(w>=14&&w<=220&&h>=14&&h<=220&&w/h>0.8&&w/h<1.25&&cnt/(w*h)>0.4)out.push({k,x:(x0+x1)/2,y:(y0+y1)/2,side:(w+h)/2});
   }
-  if(best<1.5)return null;
-  const c0=hits.reduce((a,b)=>a+b,0)/hits.length;
-  // refine: measure the vertical extent of the orange tile along its letter-free left edge
-  const centers=[];
-  for(let i=0;i<7;i++){
-    const x=((RACK_X0+RACK_P*i)-66)*s|0;
-    const isO=y=>{if(y<0||y>=H)return false;const k=(y*W+x)*4;return isOrange(d[k],d[k+1],d[k+2],true);};
-    let y=Math.round(c0);if(!isO(y))continue;
-    let t=y,b=y;while(isO(t-1))t--;while(isO(b+1))b++;
-    const len=b-t;if(len>110*s&&len<210*s)centers.push((t+b)/2);
+  return out;
+}
+function calibrate(d,W,H){
+  const none={ox:0,oy:0,p:0,score:0};
+  const m=kindMask(d,W,H);
+  let blobs=findBlobs(m,W,H);
+  if(blobs.length<6)return none;
+  // the bonus squares are the largest group of same-sized blobs (stickers and badges are smaller)
+  const sides=blobs.map(b=>b.side).sort((a,b)=>b-a);let med=0;
+  for(const S of sides){let n=0;for(const t of sides)if(t>S*.92&&t<S*1.08)n++;if(n>=6){med=S;break;}}
+  if(!med)return none;
+  blobs=blobs.filter(b=>b.side>med*.88&&b.side<med*1.12);
+  if(blobs.length<6)return none;
+  blobs.sort((a,b)=>a.y-b.y||a.x-b.x);
+  const refs=[];const step=Math.max(1,Math.floor(blobs.length/14));
+  for(let i=0;i<blobs.length;i+=step)refs.push(blobs[i]);
+  const byKind={1:[],2:[],3:[]};
+  for(const [r,c,k] of PCELLS)byKind[k==='B'?1:k==='G'?2:3].push([r,c]);
+  let best=-1,bp=null;
+  for(const b of refs)for(let p=med*1.0;p<=med*1.2;p+=Math.max(.5,med*.008))for(const [r,c] of byKind[b.k]){
+    const ox=b.x-p*c,oy=b.y-p*r;
+    const sc=premScore(d,W,H,ox,oy,p);
+    if(sc>best){best=sc;bp={ox,oy,p};}
   }
-  if(centers.length>=3){centers.sort((a,b)=>a-b);return centers[centers.length>>1];}
-  return c0;
+  if(!bp)return none;
+  let {ox,oy,p}=bp,sc0=best;
+  for(let round=0;round<2;round++){
+    let imp=true;
+    while(imp){imp=false;
+      for(const [dx,dy,dp] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,.25],[0,0,-.25]]){
+        const sc=premScore(d,W,H,ox+dx,oy+dy,p+dp);
+        if(sc>sc0){sc0=sc;ox+=dx;oy+=dy;p+=dp;imp=true;}
+      }
+    }
+  }
+  return {ox,oy,p,score:sc0};
+}
+function findRack(d,W,H,p,ox,oy){
+  const y0=Math.round(oy+14.5*p+.15*p);
+  if(y0>=H-4)return null;
+  const cnt=new Int32Array(H-y0);let mx=0;
+  for(let y=y0;y<H;y++){let n=0;for(let x=0;x<W;x+=2){const i=(y*W+x)*4;if(isOrange(d[i],d[i+1],d[i+2],true))n++;}cnt[y-y0]=n;if(n>mx)mx=n;}
+  if(mx<p*2)return null;
+  // the rack is the tallest block of rows that are mostly orange tiles (ignore thin shadow lines)
+  const thr=Math.max(p*2,mx*.3);
+  let bestLen=0,top=-1,bot=-1,s0=-1;
+  for(let i=0;i<=cnt.length;i++){
+    const on=i<cnt.length&&cnt[i]>thr;
+    if(on&&s0<0)s0=i;
+    else if(!on&&s0>=0){if(i-s0>bestLen){bestLen=i-s0;top=s0;bot=i-1;}s0=-1;}
+  }
+  if(top<0||bestLen<p*.5)return null;
+  const yt=y0+top,yb=y0+bot,h=yb-yt;
+  const ys=Math.round(yt+h*.1);
+  const runs=[];let st=-1;
+  for(let x=0;x<=W;x++){
+    let o=false;if(x<W){const i=(ys*W+x)*4;o=isOrange(d[i],d[i+1],d[i+2],true);}
+    if(o&&st<0)st=x;else if(!o&&st>=0){if(x-st>h*.3)runs.push([st,x-1]);st=-1;}
+  }
+  if(!runs.length)return null;
+  // tile pitch from the spacing between neighbouring tiles
+  const diffs=[];for(let i=1;i<runs.length;i++)diffs.push(runs[i][0]-runs[i-1][0]);
+  diffs.sort((a,b)=>a-b);
+  const pitch=diffs.length?diffs[diffs.length>>1]:h*1.05;
+  const cx=[];
+  for(const r of runs){
+    const c=(r[0]+r[1])/2+pitch*.08,w=r[1]-r[0]+1;
+    const n=Math.max(1,Math.round((w+pitch*.35)/pitch));
+    if(n===1)cx.push(c);else for(let k=0;k<n;k++)cx.push(r[0]+pitch*(k+.5)+pitch*.0);
+  }
+  return {cy:(yt+yb)/2,h,pitch,cx,runs,yt,yb,mx};
 }
 function glyphAt(d,W,H,cx,cy,half){
   const x0=Math.max(0,(cx-half)|0),y0=Math.max(0,(cy-half)|0),x1=Math.min(W,(cx+half)|0),y1=Math.min(H,(cy+half)|0);
@@ -173145,10 +173198,11 @@ function classify(g,templates,exclude){
 }
 function readShot(img,templates,opts){
   opts=opts||{};
-  const d=img.data,W=img.width,H=img.height,s=W/REF_W;
-  const cal=opts.noCalibrate?{dx:0,dy:0}:calibrate(d,W,H,s);
-  const p=P*s,ox=X0*s+cal.dx,oy=Y0*s+cal.dy;
+  const d=img.data,W=img.width,H=img.height;
+  const cal=calibrate(d,W,H);
+  const p=cal.p,ox=cal.ox,oy=cal.oy;
   const board=[],tiles=[];
+  if(!(p>0))return {board:Array(15).fill('.'.repeat(15)),rack:'',cal,tiles,rackTiles:[]};
   for(let r=0;r<15;r++){
     let row='';
     for(let c=0;c<15;c++){
@@ -173162,19 +173216,22 @@ function readShot(img,templates,opts){
     board.push(row);
   }
   let rack='';const rackTiles=[];
-  let rackY=findRackY(d,W,H,s,oy+16*p);if(rackY===null)rackY=oy+RACK_DY*s;
-  for(let i=0;i<7;i++){
-    const cx=(RACK_X0+RACK_P*i)*s,cy=rackY;
-    if(orangeFrac(d,W,H,cx,cy,RACK_P*s*.3,true)>0.3){
-      const g=glyphAt(d,W,H,cx,cy,RACK_P*s*.42);
-      if(g){const cl=templates?classify(g,templates,opts.exclude):{ch:'?'};rack+=cl.ch;rackTiles.push({i,g,cl});}
-      else rack+='?';
-    }
+  const rk=findRack(d,W,H,p,ox,oy);
+  if(rk){
+    const half=rk.pitch*.42;
+    rk.cx.forEach((cx,i)=>{
+      const cy=rk.cy;
+      if(orangeFrac(d,W,H,cx,cy,half*.7,true)>0.3){
+        const g=glyphAt(d,W,H,cx,cy,half);
+        if(g){const cl=templates?classify(g,templates,opts.exclude):{ch:'?'};rack+=cl.ch;rackTiles.push({i,g,cl});}
+        else rack+='?';
+      }
+    });
   }
   return {board,rack,cal,tiles,rackTiles};
 }
 function toTemplates(list){return list;}
-const api={readShot,glyphAt,classify,calibrate,GW,GH};
+const api={findRack,readShot,glyphAt,classify,calibrate,GW,GH};
 if(typeof module!=='undefined')module.exports=api;else root.WWFReader=api;
 })(typeof window!=='undefined'?window:globalThis);
 
